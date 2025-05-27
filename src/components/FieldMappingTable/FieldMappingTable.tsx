@@ -1,11 +1,12 @@
 import {
   ConfigContent,
-  FieldSettingWriteOnCreateEnum,
   FieldSettingWriteOnUpdateEnum,
   useConfig,
   useCreateInstallation,
+  useDeleteInstallation,
   useInstallation,
   useManifest,
+  useUpdateInstallation,
 } from "@amp-labs/react";
 import { useEffect, useState } from "react";
 
@@ -27,7 +28,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
-// import { createInstallationConfig } from "@/lib/installation";
+import { cn } from "@/lib/utils";
 
 // ----------------------------------
 // Types & Mock Data
@@ -44,13 +45,15 @@ const renderDirectionIcon = (dir: MappingDirection) => {
   }
 };
 
+type UpdateMode = "Overwrite" | "Skip";
+
 export interface FieldMapping {
   id: string;
   dynamicField: string;
   direction: MappingDirection;
   salesforceField: string;
   defaultValue?: string;
-  updateMode: "Auto-fill" | "Overwrite" | "Skip";
+  updateMode: UpdateMode;
 }
 
 const INITIAL_MAPPINGS: FieldMapping[] = [
@@ -60,14 +63,14 @@ const INITIAL_MAPPINGS: FieldMapping[] = [
     direction: "readAndWrite",
     salesforceField: "",
     defaultValue: "",
-    updateMode: "Auto-fill",
+    updateMode: "Overwrite",
   },
   {
     id: "2",
     dynamicField: "billingState",
     direction: "read",
     salesforceField: "",
-    updateMode: "Auto-fill",
+    updateMode: "Overwrite",
   },
   {
     id: "3",
@@ -75,7 +78,7 @@ const INITIAL_MAPPINGS: FieldMapping[] = [
     direction: "readAndWrite",
     salesforceField: "",
     defaultValue: "",
-    updateMode: "Overwrite",
+    updateMode: "Skip",
   },
 ];
 
@@ -101,29 +104,92 @@ export function FieldMappingTable() {
   const [mappings, setMappings] = useState<FieldMapping[]>(INITIAL_MAPPINGS);
 
   const { getCustomerFieldsMetadataForObject, data: manifest } = useManifest();
-  const selectedObject = manifest?.content?.read?.objects?.[0];
+  const selectedObject = manifest?.content?.read?.objects?.[0]; // set the objectname based on tab
   const metadata =
     selectedObject &&
     getCustomerFieldsMetadataForObject(selectedObject.objectName);
   const allFields = metadata?.allFieldsMetaData; // provider fields with metadata
   const allFieldsArray = allFields ? Object.values(allFields) : []; // convert to array for mapping inputs
 
-  const { isPending, createInstallation } = useCreateInstallation();
+  const { isPending: isCreating, createInstallation } = useCreateInstallation();
+  const { isPending: isUpdating, updateInstallation } = useUpdateInstallation();
   const { installation } = useInstallation();
+  const { isPending: isDeleting, deleteInstallation } = useDeleteInstallation();
   const config = useConfig();
+
+  const { isSyncing, syncInstallationConfig } = config;
 
   const [pendingSubmit, setPendingSubmit] = useState(false);
 
   useEffect(() => {
-    console.log("Installation created", { installation });
-  }, [installation]);
+    console.log("Installation config", config.draft);
+    // sync config to local state whenever draft changes
+    syncConfigToLocalState();
+  }, [selectedObject, config.draft]);
 
   useEffect(() => {
     if (!pendingSubmit) return;
     setPendingSubmit(false); // reset flag
-    console.log("Installation config", config.draft);
-    // createInstallation(config.draft as ConfigContent);
+    handleMutateInstallation();
   }, [pendingSubmit, config.draft]);
+
+  const syncConfigToLocalState = () => {
+    if (!selectedObject || !config.draft) return;
+    const readObject = config.readObject(selectedObject?.objectName);
+    const writeObject = config.writeObject(selectedObject?.objectName);
+    console.log("Write object", writeObject);
+    const fieldMappings = DYNAMIC_FIELDS.map((field, index) => {
+      const salesforceField = readObject?.getFieldMapping(field.value) || "";
+
+      // const fieldSettings = writeObject?.getSelectedFieldSettings(field.value);
+      const defaultValues = writeObject?.getDefaultValues(salesforceField);
+      const writeOnUpdateSetting =
+        writeObject?.getWriteOnUpdateSetting(salesforceField);
+      console.log("Default values", defaultValues);
+      console.log("writeOnUpdateSetting", writeOnUpdateSetting);
+
+      return {
+        id: index.toString(),
+        dynamicField: field.value,
+        direction: (readObject &&
+        writeObject?.getWriteObject()?.objectName === selectedObject?.objectName
+          ? "readAndWrite"
+          : "read") as MappingDirection,
+        salesforceField: salesforceField,
+        defaultValue: defaultValues?.stringValue,
+        updateMode: (writeOnUpdateSetting ===
+        FieldSettingWriteOnUpdateEnum.Always
+          ? "Overwrite"
+          : "Skip") as FieldMapping["updateMode"],
+      };
+    });
+    // sort the mappings by id and set the local state
+    setMappings(fieldMappings.sort((a, b) => a.id.localeCompare(b.id)));
+  };
+
+  const handleMutateInstallation = async () => {
+    if (installation) {
+      updateInstallation({
+        config: config.draft as ConfigContent,
+        onSuccess: (data) => {
+          console.log("Installation updated", { installation: data });
+        },
+        onError: (error) => {
+          console.error("Installation update failed", { error });
+        },
+      });
+    } else {
+      createInstallation({
+        config: config.draft as ConfigContent,
+        onSuccess: (data) => {
+          console.log("Installation created", { installation: data });
+        },
+        onError: (error) => {
+          console.error("Installation creation failed", { error });
+        },
+      });
+    }
+  };
 
   const handleCreateInstallation = async () => {
     // Option 1: utilize the useConfig hook to create the installation config object
@@ -153,11 +219,11 @@ export function FieldMappingTable() {
             mapping.updateMode === "Overwrite"
               ? FieldSettingWriteOnUpdateEnum.Always
               : FieldSettingWriteOnUpdateEnum.Never,
-          writeOnCreate:
-            // map your update mode to the correct advanced field setting
-            mapping.updateMode === "Auto-fill"
-              ? FieldSettingWriteOnCreateEnum.Always
-              : FieldSettingWriteOnCreateEnum.Never,
+          // writeOnCreate:
+          //   // map your update mode to the correct advanced field setting
+          //   mapping.updateMode === "Auto-fill"
+          //     ? FieldSettingWriteOnCreateEnum.Always
+          //     : FieldSettingWriteOnCreateEnum.Never,
         },
       });
       // } else {
@@ -166,8 +232,6 @@ export function FieldMappingTable() {
     });
 
     setPendingSubmit(true);
-
-    // console.log("Installation config", config.get());
 
     // Option 2: manually create the config object
     // if (!manifest) throw new Error("Manifest not found");
@@ -179,6 +243,8 @@ export function FieldMappingTable() {
     // const installation = createInstallation(config);
     // console.log("Installation created", installation);
   };
+
+  const isLoading = isCreating || isUpdating || isSyncing || isDeleting;
 
   return (
     <section className="space-y-4 max-w-screen-lg mx-auto">
@@ -216,6 +282,7 @@ export function FieldMappingTable() {
                   <TableCell className="w-1/4">
                     <Select
                       value={row.dynamicField}
+                      disabled={isLoading}
                       onValueChange={(value) =>
                         setMappings((prev) =>
                           prev.map((m) =>
@@ -224,7 +291,12 @@ export function FieldMappingTable() {
                         )
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger
+                        className={cn(
+                          "w-full",
+                          isLoading && "opacity-50 cursor-not-allowed"
+                        )}
+                      >
                         <SelectValue placeholder="Select field" />
                       </SelectTrigger>
                       <SelectContent>
@@ -246,6 +318,7 @@ export function FieldMappingTable() {
                   <TableCell className="w-1/4">
                     <Select
                       value={row.salesforceField}
+                      disabled={isLoading}
                       onValueChange={(value) =>
                         setMappings((prev) =>
                           prev.map((m) =>
@@ -253,18 +326,22 @@ export function FieldMappingTable() {
                               ? {
                                   ...m,
                                   salesforceField: value,
-                                  // if field is read-only, set direction to read
                                   direction:
                                     metadata?.getField(value)?.readOnly === true
-                                      ? "read"
-                                      : "readAndWrite",
+                                      ? ("read" as MappingDirection)
+                                      : ("readAndWrite" as MappingDirection),
                                 }
                               : m
                           )
                         )
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger
+                        className={cn(
+                          "w-full",
+                          isLoading && "opacity-50 cursor-not-allowed"
+                        )}
+                      >
                         <SelectValue placeholder="Select a field" />
                       </SelectTrigger>
                       <SelectContent>
@@ -281,6 +358,7 @@ export function FieldMappingTable() {
                   <TableCell className="w-1/5">
                     <Input
                       placeholder="Value"
+                      disabled={isLoading}
                       value={row.defaultValue ?? ""}
                       onChange={(e) =>
                         setMappings((prev) =>
@@ -298,6 +376,7 @@ export function FieldMappingTable() {
                   <TableCell className="w-1/5">
                     <Select
                       value={row.updateMode}
+                      disabled={isLoading}
                       onValueChange={(value) =>
                         setMappings((prev) =>
                           prev.map((m) =>
@@ -312,11 +391,16 @@ export function FieldMappingTable() {
                         )
                       }
                     >
-                      <SelectTrigger>
+                      <SelectTrigger
+                        className={cn(
+                          "w-full",
+                          isLoading && "opacity-50 cursor-not-allowed"
+                        )}
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {["Auto-fill", "Overwrite", "Skip"].map((mode) => (
+                        {["Overwrite", "Skip"].map((mode) => (
                           <SelectItem key={mode} value={mode}>
                             {mode}
                           </SelectItem>
@@ -330,16 +414,41 @@ export function FieldMappingTable() {
           </Table>
         </CardContent>
       </Card>
-
+      {/* reset to server state */}
       <Button
+        variant="outline"
         className="w-full"
-        disabled={isPending}
         onClick={() => {
-          console.log("Create installation from mappings", { mappings });
-          handleCreateInstallation();
+          syncInstallationConfig();
+          syncConfigToLocalState();
         }}
       >
+        Reset
+      </Button>
+      <Button
+        className="w-full"
+        disabled={isLoading}
+        onClick={() => handleCreateInstallation()}
+      >
         Install
+      </Button>
+      {/* Delete installation */}
+      <Button
+        variant="destructive"
+        className="w-full"
+        disabled={isDeleting}
+        onClick={() => {
+          deleteInstallation({
+            onSuccess: () => {
+              console.log("Installation deleted");
+            },
+            onError: (error) => {
+              console.error("Installation deletion failed", { error });
+            },
+          });
+        }}
+      >
+        Delete
       </Button>
     </section>
   );
