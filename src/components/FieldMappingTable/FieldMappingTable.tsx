@@ -103,12 +103,11 @@ const DYNAMIC_FIELDS = [
 export function FieldMappingTable() {
   const [mappings, setMappings] = useState<FieldMapping[]>(INITIAL_MAPPINGS);
 
-  const { getCustomerFieldsMetadataForObject, data: manifest } = useManifest();
+  const { getCustomerFieldsForObject, data: manifest } = useManifest();
   const selectedObject = manifest?.content?.read?.objects?.[0]; // set the objectname based on tab
   const metadata =
-    selectedObject &&
-    getCustomerFieldsMetadataForObject(selectedObject.objectName);
-  const allFields = metadata?.allFieldsMetaData; // provider fields with metadata
+    selectedObject && getCustomerFieldsForObject(selectedObject.objectName);
+  const allFields = metadata?.allFields; // provider fields with metadata
   const allFieldsArray = allFields ? Object.values(allFields) : []; // convert to array for mapping inputs
 
   const { isPending: isCreating, createInstallation } = useCreateInstallation();
@@ -116,8 +115,6 @@ export function FieldMappingTable() {
   const { installation } = useInstallation();
   const { isPending: isDeleting, deleteInstallation } = useDeleteInstallation();
   const config = useConfig();
-
-  const { isSyncing, syncInstallationConfig } = config;
 
   const [pendingSubmit, setPendingSubmit] = useState(false);
 
@@ -210,7 +207,7 @@ export function FieldMappingTable() {
       config.writeObject(selectedObject?.objectName).setSelectedFieldSettings({
         fieldName: mapping.salesforceField,
         settings: {
-          _default: {
+          default: {
             // map your default value to the correct field setting
             stringValue: mapping.defaultValue,
           },
@@ -244,7 +241,7 @@ export function FieldMappingTable() {
     // console.log("Installation created", installation);
   };
 
-  const isLoading = isCreating || isUpdating || isSyncing || isDeleting;
+  const isLoading = isCreating || isUpdating || isDeleting;
 
   return (
     <section className="space-y-4 max-w-screen-lg mx-auto">
@@ -419,7 +416,7 @@ export function FieldMappingTable() {
         variant="outline"
         className="w-full"
         onClick={() => {
-          syncInstallationConfig();
+          config.reset();
           syncConfigToLocalState();
         }}
       >
